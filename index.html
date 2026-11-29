@@ -243,7 +243,8 @@
           <span class="key">SPACE</span><span class="desc">or Z / ↑ — Fire</span>
           <span class="key">ENTER</span><span class="desc">Start / Restart</span>
           <span class="key">P</span><span class="desc">Pause Game</span>
-          <span class="key">M</span><span class="desc">Mute Audio</span>
+          <span class="key">B</span><span class="desc">Toggle Music</span>
+          <span class="key">M</span><span class="desc">Mute All Audio</span>
         </div>
       </div>
 
@@ -259,6 +260,7 @@
       <div class="section">
         <h2>Options</h2>
         <div class="btn-row">
+          <button id="btn-music" class="active">MUSIC: ON</button>
           <button id="btn-sound" class="active">SOUND: ON</button>
           <button id="btn-crt" class="active">CRT: ON</button>
           <button id="btn-pause">PAUSE</button>
@@ -272,6 +274,7 @@
       const canvas = document.getElementById("game");
       const ctx = canvas.getContext("2d");
       const scanlinesEl = document.getElementById("scanlines");
+      const btnMusic = document.getElementById("btn-music");
       const btnSound = document.getElementById("btn-sound");
       const btnCrt = document.getElementById("btn-crt");
       const btnPause = document.getElementById("btn-pause");
@@ -281,12 +284,25 @@
       const PLAYER_Y = H - 64;
 
       // =========================================================
-      // RETRO WEB AUDIO SYNTHESIZER
+      // AUTHENTIC 1981 NAMCO-STYLE WEB AUDIO SYNTHESIZER & MUSIC
       // =========================================================
+      const NOTE_FREQ = {
+        C3: 130.81, D3: 146.83, Eb3: 155.56, E3: 164.81, F3: 174.61, Fs3: 185.00, G3: 196.00, Ab3: 207.65, A3: 220.00, Bb3: 233.08, B3: 246.94,
+        C4: 261.63, Cs4: 277.18, D4: 293.66, Eb4: 311.13, E4: 329.63, F4: 349.23, Fs4: 369.99, G4: 392.00, Ab4: 415.30, A4: 440.00, Bb4: 466.16, B4: 493.88,
+        C5: 523.25, Cs5: 554.37, D5: 587.33, Eb5: 622.25, E5: 659.25, F5: 698.46, Fs5: 739.99, G5: 783.99, Ab5: 830.61, A5: 880.00, Bb5: 932.33, B5: 987.77,
+        C6: 1046.50, D6: 1174.66, E6: 1318.51, G6: 1567.98,
+      };
+
       class SoundEngine {
         constructor() {
           this.ctx = null;
           this.muted = false;
+          this.musicEnabled = true;
+          this.bgmStep = 0;
+          this.bgmTimer = 0;
+          this.pulseTimer = 0;
+          this.pulseAlt = false;
+          this.jingleLock = 0;
         }
 
         ensure() {
@@ -296,14 +312,14 @@
             if (AudioCtx) this.ctx = new AudioCtx();
           }
           if (this.ctx && this.ctx.state === "suspended") {
-            this.ctx.resume();
+            this.ctx.resume().catch(() => {});
           }
           return this.ctx;
         }
 
         tone(freq, dur, type = "square", vol = 0.08, delay = 0, slideTo = null) {
           const c = this.ensure();
-          if (!c) return;
+          if (!c || !freq) return;
           const t0 = c.currentTime + delay;
           const osc = c.createOscillator();
           const gain = c.createGain();
@@ -312,19 +328,25 @@
           if (slideTo !== null) {
             osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
           }
-          gain.gain.setValueAtTime(vol, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(vol, t0 + 0.006);
           gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
           osc.connect(gain);
           gain.connect(c.destination);
           osc.start(t0);
-          osc.stop(t0 + dur + 0.01);
+          osc.stop(t0 + dur + 0.02);
         }
 
-        noise(dur, vol = 0.12, delay = 0) {
+        note(name, dur, type = "square", vol = 0.075, delay = 0) {
+          const f = NOTE_FREQ[name];
+          if (f) this.tone(f, dur, type, vol, delay);
+        }
+
+        noise(dur, vol = 0.12, delay = 0, startFreq = 1400, endFreq = 120) {
           const c = this.ensure();
           if (!c) return;
           const t0 = c.currentTime + delay;
-          const bufferSize = Math.floor(c.sampleRate * dur);
+          const bufferSize = Math.max(1, Math.floor(c.sampleRate * dur));
           const buffer = c.createBuffer(1, bufferSize, c.sampleRate);
           const data = buffer.getChannelData(0);
           for (let i = 0; i < bufferSize; i++) {
@@ -334,8 +356,8 @@
           src.buffer = buffer;
           const filter = c.createBiquadFilter();
           filter.type = "lowpass";
-          filter.frequency.setValueAtTime(1200, t0);
-          filter.frequency.exponentialRampToValueAtTime(140, t0 + dur);
+          filter.frequency.setValueAtTime(startFreq, t0);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + dur);
           const gain = c.createGain();
           gain.gain.setValueAtTime(vol, t0);
           gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
@@ -343,78 +365,248 @@
           filter.connect(gain);
           gain.connect(c.destination);
           src.start(t0);
-          src.stop(t0 + dur);
+          src.stop(t0 + dur + 0.01);
         }
 
+        // Authentic Galaga fighter laser pew
         shoot() {
-          this.tone(1180, 0.09, "square", 0.06, 0, 260);
+          this.tone(1520, 0.085, "square", 0.065, 0, 290);
+          this.tone(920, 0.06, "triangle", 0.045, 0.01, 210);
         }
 
+        // Classic crisp alien pop
         enemyHit() {
-          this.tone(520, 0.07, "square", 0.07, 0, 140);
-          this.noise(0.11, 0.09, 0.01);
+          this.tone(620, 0.06, "square", 0.07, 0, 170);
+          this.tone(320, 0.08, "sawtooth", 0.05, 0.03, 90);
+          this.noise(0.11, 0.095, 0.01, 1800, 180);
         }
 
+        // Iconic 2-tone metallic Boss Galaga first-hit clank
         bossHit() {
-          this.tone(760, 0.08, "triangle", 0.1, 0, 440);
-          this.tone(920, 0.08, "square", 0.06, 0.05, 600);
+          this.tone(784, 0.065, "square", 0.085, 0, 1046);
+          this.tone(1046, 0.085, "triangle", 0.095, 0.055, 880);
+          this.tone(659, 0.07, "square", 0.06, 0.11, 523);
         }
 
+        // Heavy Boss destruction burst
         bossKill() {
-          this.tone(420, 0.18, "sawtooth", 0.09, 0, 90);
-          this.noise(0.24, 0.12, 0.02);
+          this.tone(480, 0.16, "sawtooth", 0.09, 0, 110);
+          this.tone(240, 0.24, "square", 0.07, 0.06, 65);
+          this.noise(0.28, 0.14, 0.01, 1500, 90);
         }
 
+        // Iconic wobbling Galaga alien dive siren
         dive() {
-          this.tone(680, 0.22, "sine", 0.045, 0, 280);
-          this.tone(360, 0.18, "sine", 0.035, 0.16, 520);
+          const c = this.ensure();
+          if (!c) return;
+          const t0 = c.currentTime;
+          const osc = c.createOscillator();
+          const lfo = c.createOscillator();
+          const lfoGain = c.createGain();
+          const gain = c.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(760, t0);
+          osc.frequency.exponentialRampToValueAtTime(260, t0 + 0.42);
+          lfo.type = "sine";
+          lfo.frequency.setValueAtTime(22, t0);
+          lfoGain.gain.setValueAtTime(95, t0);
+          lfo.connect(lfoGain);
+          lfoGain.connect(osc.frequency);
+          gain.gain.setValueAtTime(0.06, t0);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.44);
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(t0);
+          lfo.start(t0);
+          osc.stop(t0 + 0.45);
+          lfo.stop(t0 + 0.45);
         }
 
+        // Iconic undulating Tractor Beam harmonic hum
         tractorBeam() {
-          for (let i = 0; i < 6; i++) {
-            this.tone(240 + (i % 2) * 180, 0.11, "sine", 0.055, i * 0.11, 320 + (i % 2) * 140);
+          for (let i = 0; i < 12; i++) {
+            const delay = i * 0.19;
+            const hi = i % 2 === 0 ? 520 : 390;
+            const lo = i % 2 === 0 ? 310 : 250;
+            this.tone(hi, 0.17, "sine", 0.06, delay, lo);
+            this.tone(hi * 1.5, 0.16, "triangle", 0.032, delay, lo * 1.45);
           }
         }
 
+        // Dramatic Fighter Captured descending cadence
         captured() {
-          const notes = [523, 493, 440, 392, 349, 311, 261];
-          notes.forEach((n, i) => this.tone(n, 0.1, "square", 0.07, i * 0.09));
+          this.jingleLock = 1.4;
+          const seq = ["C5", "B4", "Bb4", "A4", "Ab4", "G4", "F4", "Eb4", "D4", "C4"];
+          seq.forEach((n, i) => {
+            this.note(n, 0.11, "square", 0.075, i * 0.095);
+            this.note(i % 2 === 0 ? "C3" : "G3", 0.1, "triangle", 0.05, i * 0.095);
+          });
         }
 
+        // Iconic Dual Fighter Rescue Fanfare
         rescue() {
-          const notes = [392, 493, 587, 784, 659, 784, 1046];
-          notes.forEach((n, i) => this.tone(n, 0.11, "square", 0.08, i * 0.085));
+          this.jingleLock = 1.8;
+          const lead = [
+            ["C5", 0.11], ["E5", 0.11], ["G5", 0.11], ["C6", 0.22],
+            ["G5", 0.11], ["A5", 0.11], ["B5", 0.11], ["C6", 0.34],
+          ];
+          const bass = [
+            ["C4", 0.22], ["G3", 0.22], ["F3", 0.22], ["G3", 0.22], ["C4", 0.36],
+          ];
+          let t = 0;
+          for (const [n, d] of lead) {
+            this.note(n, d, "square", 0.085, t);
+            t += d + 0.015;
+          }
+          let tb = 0;
+          for (const [n, d] of bass) {
+            this.note(n, d, "triangle", 0.065, tb);
+            tb += d + 0.015;
+          }
         }
 
         playerDie() {
-          this.noise(0.45, 0.16, 0);
-          this.tone(280, 0.42, "sawtooth", 0.1, 0, 45);
+          this.noise(0.52, 0.18, 0, 1300, 75);
+          this.tone(310, 0.45, "sawtooth", 0.1, 0, 42);
+          this.tone(160, 0.48, "square", 0.07, 0.04, 38);
         }
 
+        // Classic 1981 Galaga Start Theme Fanfare (multi-voice Namco WSG style)
         startJingle() {
-          const melody = [
-            [392, 0.10], [494, 0.10], [587, 0.10], [784, 0.18],
-            [659, 0.10], [784, 0.10], [880, 0.14], [1046, 0.24]
+          this.jingleLock = 3.2;
+          const lead = [
+            ["G4", 0.13], ["C5", 0.13], ["D5", 0.13], ["E5", 0.24],
+            ["D5", 0.12], ["C5", 0.12], ["D5", 0.26],
+            ["G4", 0.13], ["C5", 0.13], ["D5", 0.13], ["E5", 0.13], ["G5", 0.24],
+            ["E5", 0.13], ["F5", 0.13], ["G5", 0.13], ["A5", 0.13], ["G5", 0.13], ["F5", 0.13], ["E5", 0.22],
+            ["D5", 0.13], ["E5", 0.13], ["C5", 0.36],
+          ];
+          const bass = [
+            ["C3", 0.26], ["G3", 0.26], ["C4", 0.26], ["G3", 0.26],
+            ["C3", 0.26], ["E3", 0.26], ["G3", 0.26], ["C4", 0.26],
+            ["F3", 0.26], ["G3", 0.26], ["C3", 0.42],
           ];
           let t = 0;
-          for (const [f, d] of melody) {
-            this.tone(f, d, "square", 0.07, t);
-            t += d + 0.02;
+          for (const [n, d] of lead) {
+            this.note(n, d * 0.92, "square", 0.075, t);
+            t += d;
+          }
+          let tb = 0;
+          for (const [n, d] of bass) {
+            this.note(n, d * 0.9, "triangle", 0.065, tb);
+            tb += d;
           }
         }
 
         stageClear() {
-          const notes = [523, 659, 784, 1046];
-          notes.forEach((n, i) => this.tone(n, 0.12, "square", 0.07, i * 0.1));
+          this.jingleLock = 1.1;
+          const notes = ["C5", "E5", "G5", "C6"];
+          notes.forEach((n, i) => {
+            this.note(n, 0.13, "square", 0.075, i * 0.11);
+            this.note("C4", 0.12, "triangle", 0.05, i * 0.11);
+          });
+        }
+
+        challengingClear(perfect) {
+          this.jingleLock = 2.2;
+          const seq = perfect
+            ? ["C5", "E5", "G5", "C6", "G5", "C6", "E6", "G6"]
+            : ["C5", "D5", "E5", "G5", "E5", "G5", "C6"];
+          seq.forEach((n, i) => {
+            this.note(n, 0.14, "square", 0.08, i * 0.12);
+            this.note(i % 2 === 0 ? "C4" : "G3", 0.12, "triangle", 0.055, i * 0.12);
+          });
+        }
+
+        gameOverJingle() {
+          this.jingleLock = 2.0;
+          const seq = [
+            ["E5", 0.18], ["Eb5", 0.18], ["D5", 0.18], ["C5", 0.24],
+            ["B4", 0.16], ["C5", 0.16], ["G4", 0.42],
+          ];
+          let t = 0;
+          for (const [n, d] of seq) {
+            this.note(n, d * 0.9, "square", 0.07, t);
+            t += d;
+          }
         }
 
         extraLife() {
-          const notes = [523, 659, 784, 659, 1046];
-          notes.forEach((n, i) => this.tone(n, 0.1, "triangle", 0.1, i * 0.08));
+          const notes = ["C5", "E5", "G5", "E5", "C6"];
+          notes.forEach((n, i) => this.note(n, 0.1, "triangle", 0.1, i * 0.08));
+        }
+
+        // Continuous retro Galaga-style background music + classic formation pulse
+        updateMusic(dt, mode, challenging, aliveRatio) {
+          if (this.muted) return;
+          if (this.jingleLock > 0) {
+            this.jingleLock = Math.max(0, this.jingleLock - dt);
+            return;
+          }
+          if (mode !== "playing") return;
+
+          // Classic Galaga ambient alien formation pulse (speeds up as fewer aliens remain)
+          if (!challenging) {
+            const pulseInterval = 0.24 + aliveRatio * 0.26;
+            this.pulseTimer += dt;
+            if (this.pulseTimer >= pulseInterval) {
+              this.pulseTimer = 0;
+              this.pulseAlt = !this.pulseAlt;
+              this.tone(this.pulseAlt ? 98 : 82, 0.09, "triangle", 0.045, 0, this.pulseAlt ? 74 : 62);
+            }
+          }
+
+          if (!this.musicEnabled) return;
+
+          // Sequencer step for Challenging Stage theme vs Main Arcade Space Theme
+          const stepDur = challenging ? 0.135 : 0.165;
+          this.bgmTimer += dt;
+          if (this.bgmTimer < stepDur) return;
+          this.bgmTimer -= stepDur;
+
+          if (challenging) {
+            // Bouncy 1981 Challenging Stage arcade loop
+            const chalLead = [
+              "C5", null, "E5", "G5", "A5", null, "G5", "E5",
+              "F5", null, "A5", "G5", "E5", null, "D5", null,
+              "C5", null, "E5", "G5", "C6", null, "B5", "A5",
+              "G5", "E5", "D5", "E5", "C5", null, null, null,
+            ];
+            const chalBass = [
+              "C3", "G3", "C3", "G3", "F3", "C4", "C3", "G3",
+              "F3", "C4", "G3", "D4", "C3", "G3", "G3", "D4",
+              "C3", "G3", "C3", "G3", "A3", "E4", "F3", "C4",
+              "G3", "D4", "G3", "B3", "C3", "G3", "C3", null,
+            ];
+            const idx = this.bgmStep % chalLead.length;
+            if (chalLead[idx]) this.note(chalLead[idx], 0.11, "square", 0.045);
+            if (chalBass[idx]) this.note(chalBass[idx], 0.11, "triangle", 0.045);
+          } else {
+            // Driving 1981 retro space-arcade chiptune background groove
+            const mainLead = [
+              "E5", null, "G5", null, "A5", "G5", "E5", null,
+              "D5", null, "F5", null, "G5", "F5", "D5", null,
+              "C5", null, "E5", null, "G5", "A5", "B5", null,
+              "A5", "G5", "E5", "D5", "E5", null, null, null,
+            ];
+            const mainBass = [
+              "A3", null, "E3", "A3", "A3", null, "E3", "G3",
+              "G3", null, "D3", "G3", "G3", null, "D3", "F3",
+              "C3", null, "G3", "C3", "E3", null, "G3", "E3",
+              "F3", "E3", "D3", "E3", "A3", null, "E3", null,
+            ];
+            const idx = this.bgmStep % mainLead.length;
+            if (mainLead[idx]) this.note(mainLead[idx], 0.11, "square", 0.032);
+            if (mainBass[idx]) this.note(mainBass[idx], 0.12, "triangle", 0.038);
+          }
+          this.bgmStep++;
         }
       }
 
       const sound = new SoundEngine();
+
+      // Ensure Web Audio unlocks cleanly on any user interaction
+      window.addEventListener("pointerdown", () => sound.ensure(), { passive: true });
 
       // =========================================================
       // PIXEL ART SPRITE DEFINITIONS (CRISP RETRO MATRICES)
@@ -691,10 +883,15 @@
         if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key)) {
           e.preventDefault();
         }
+        sound.ensure();
         keys[e.code] = true;
 
         if (e.code === "KeyM") {
           toggleSound();
+          return;
+        }
+        if (e.code === "KeyB") {
+          toggleMusic();
           return;
         }
         if (e.code === "KeyP" && (game.mode === "playing" || game.mode === "stage_intro")) {
@@ -714,6 +911,12 @@
       window.addEventListener("keyup", (e) => {
         keys[e.code] = false;
       });
+
+      function toggleMusic() {
+        sound.musicEnabled = !sound.musicEnabled;
+        btnMusic.textContent = sound.musicEnabled ? "MUSIC: ON" : "MUSIC: OFF";
+        btnMusic.classList.toggle("active", sound.musicEnabled);
+      }
 
       function toggleSound() {
         sound.muted = !sound.muted;
@@ -735,6 +938,7 @@
         btnPause.classList.toggle("active", game.paused);
       }
 
+      btnMusic.addEventListener("click", () => { sound.ensure(); toggleMusic(); canvas.focus(); });
       btnSound.addEventListener("click", () => { toggleSound(); canvas.focus(); });
       btnCrt.addEventListener("click", () => { toggleCrt(); canvas.focus(); });
       btnPause.addEventListener("click", () => { togglePause(); canvas.focus(); });
@@ -1160,6 +1364,7 @@
         if (game.lives <= 0) {
           game.mode = "gameover";
           game.stageTimer = 0;
+          sound.gameOverJingle();
         }
       }
 
@@ -1547,11 +1752,15 @@
           }
         }
 
+        // Update continuous retro arcade music & classic Galaga formation pulse
+        sound.updateMusic(dt, game.mode, game.challenging, aliveCount / Math.max(1, game.enemies.length));
+
         // Stage clear check
         if (aliveCount === 0 && game.mode === "playing") {
           if (game.challenging) {
-            sound.stageClear();
-            const bonus = game.challengingHits === game.challengingTotal ? 10000 : game.challengingHits * 100;
+            const perfect = game.challengingHits === game.challengingTotal;
+            sound.challengingClear(perfect);
+            const bonus = perfect ? 10000 : game.challengingHits * 100;
             addScore(bonus);
             game.mode = "challenging_summary";
             game.stageTimer = 0;
